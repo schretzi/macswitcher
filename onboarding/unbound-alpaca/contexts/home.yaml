@@ -1,0 +1,49 @@
+# "home" context: no corporate proxy, alpaca reaches the internet directly.
+#
+# upstreams is written into unbound's forwarders_file (see config.yaml's
+# dns.backend: unbound) on every switch into this context - public resolvers,
+# since there is nothing corporate to reach from here. dns.resolvers is
+# intentionally omitted; it falls back to the global dns.local_resolver
+# (unbound's own loopback alias), which is the same for every context in
+# this scenario.
+mac_network_location: Automatic
+proxy_mode: direct
+upstreams:
+  - 9.9.9.9
+  - 1.1.1.1
+
+# dns.upstream_source decides where the forwarders above actually come from:
+#
+#   fixed (the default)  the `upstreams:` list - what this context declared
+#   dhcp                 whatever DNS servers the live lease offers instead
+#
+# Set it to dhcp only on a context whose network DHCP genuinely describes - an
+# office LAN that hands out the corporate resolvers. On anything else, and
+# especially on a VPN context whose resolvers live behind the tunnel, the
+# default is what you want: DHCP on the network you are LEAVING knows nothing
+# about the resolvers you are switching TO.
+#
+# This used to be bundled into dns.reset_to_dhcp, which meant a context could
+# not ask for the reset without also discarding its own upstreams.
+# dns:
+#   reset_to_dhcp: true        # clear stale resolvers before the switch
+#   upstream_source: fixed     # ... but keep the upstreams above
+
+# network: sets this machine's own IP configuration, per network service.
+# Needed for a network with no DHCP server, or one where this machine has to
+# have a fixed address. A service NOT listed here is left exactly as it is -
+# never set to DHCP - so a context that configures the Wi-Fi cannot take the
+# dock's static address with it. A service the machine does not have right now
+# is skipped with a note, so a context describing a dock stays valid on a day
+# the dock is unplugged. Names are matched case-insensitively.
+#
+# network:
+#   Wi-Fi:
+#     ipv4: dhcp
+#   Targus USB-C DV4K Docking Stati:
+#     ipv4: manual
+#     address: 10.0.0.50
+#     netmask: 255.255.255.0      # or just: 24
+#     router: 10.0.0.1
+
+apps: {}

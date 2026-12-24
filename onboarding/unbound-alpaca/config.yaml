@@ -1,0 +1,161 @@
+# Global macswitcher config for the "Unbound + Alpaca" minimal scenario.
+#
+# What's deliberately absent from this file, and why:
+# - no `filter_proxy:` enabled: no Privoxy, no TLS-inspecting filter. Direct
+#   contexts just have alpaca reach the internet itself.
+
+local_proxy:
+  host: 127.0.0.1
+  port: 3128
+  no_proxy:
+    - localhost
+    - 127.0.0.1
+    - "::1"
+
+alpaca:
+  enabled: true
+  # `brew install samuong/alpaca/alpaca` puts this on PATH. The {{...}}
+  # placeholders are macswitcher's own - it fills them in from
+  # local_proxy.host/port and drops -C entirely when there is no PAC file
+  # for the active context (e.g. proxy_mode: direct).
+  #
+  # There is no {{password}} or {{upstream_url}} token: both existed only to
+  # put a credential into argv, which is echoed into the startup banner and
+  # from there into any diagnostic snapshot. The Keychain password reaches
+  # alpaca through the environment instead (BASIC_CREDENTIALS).
+  command:
+    - alpaca
+    - -l
+    - "{{local_host}}"
+    - -p
+    - "{{local_port}}"
+    - -C
+    - "{{pac_file}}"
+
+network_services: []   # empty means auto-detect every active network service
+
+dns:
+  # Unbound, started by install.sh as a LaunchDaemon (root-owned, so it can
+  # bind port 53) on a dedicated loopback alias - 127.0.0.1:53 is already
+  # owned by mDNSResponder.
+  local_resolver: 127.0.0.2
+
+unbound:
+  # Rewritten with the active context's `upstreams` on every switch. unbound.conf
+  # `include`s this path for its default ("." ) forward-zone; the corporate-domain
+  # and VPN-gateway forward-zones stay in unbound.conf itself, untouched by
+  # macswitcher - see unbound.conf for why those two need to be permanent.
+  forwarders_file: /opt/homebrew/etc/unbound/conf.d/forwarders.conf
+
+# ---------------------------------------------------------------------------
+# daemons: everything macswitcher can show the state of, act on, and let a
+# context act on. One registry, keyed by a name you choose.
+#
+# There used to be a second block called `applications:` holding command lists
+# for a switch to run, while `daemons:` held launchd labels for the TUI to
+# display. Anything that wanted both had to appear in both - so an entry would
+# name a label here and then hand-write `launchctl bootstrap` against that same
+# label over there, spelling it out three more times inside shell strings. The
+# split was never between kinds of thing, only between two things macswitcher
+# wanted to do with the same thing.
+#
+# The one real distinction is whether launchd knows the entry:
+#
+#   label: set    -> macswitcher drives it through launchctl and needs NO
+#                    commands. the TUI reports running/loaded/pid/runs from
+#                    `launchctl print`, and enable/disable work.
+#   label: absent -> a plain program launchd has never heard of (Docker
+#                    Desktop is `open -a`). Its start/stop/restart/reload
+#                    commands are then the only way to act on it, and there is
+#                    no launchd state to show. It is still listed in the TUI
+#                    and still nameable from a context's apps: lists.
+#
+# An entry with neither a label nor a command is hidden rather than shown as
+# "not configured": until you fill it in, its absence is the honest report.
+# ---------------------------------------------------------------------------
+daemons:
+  # install.sh runs unbound via `brew services`, which installs it as a
+  # LaunchDaemon. The label brew picks has changed across Homebrew versions
+  # (older: homebrew.mxcl.unbound, current 6.x+: sh.brew.unbound) -
+  # install.sh detects the real one and rewrites every occurrence below to
+  # match, so you normally don't need to touch this by hand.
+  #
+  # Label and scope are the whole entry: no *_command overrides are needed.
+  # macswitcher execs `sudo /bin/launchctl ...` directly rather than through a
+  # shell, so the sudoers rule install.sh writes actually matches, and restart
+  # is `kickstart -k` rather than bootout+bootstrap.
+  unbound:
+    label: sh.brew.unbound
+    scope: system
+
+  # Optional: uncomment once KerberosKeepAlive is installed and running, so
+  # the TUI can show/restart it and macswitcher knows a Kerberos ticket is
+  # in play (see the README's "Enterprise proxy via alpaca + KerberosKeepAlive").
+  # kerberos_keep_alive:
+  #   label: com.example.kerberoskeepalive
+
+  # A VPN, if this setup has one. `interface:` is what makes it a TUNNEL, and
+  # that is a behavioural setting, not documentation:
+  #
+  #   - a context that starts it waits for the interface to carry an address
+  #     before going on, because launchd accepting a supervisor process does
+  #     not prove the tunnel negotiated;
+  #   - a context that stops it waits for the interface to go away, because a
+  #     utun still holding the default route is exactly what stops the DHCP
+  #     reset from getting a lease;
+  #   - the resolver rewrite is held back until the tunnel exists, since the
+  #     tunnel has to resolve its own gateway through the network the machine
+  #     is still on.
+  #
+  # This used to be keyed on an entry literally being called "vpn". Any other
+  # name silently got none of it.
+  # vpn:
+  #   label: com.example.vpn
+  #   interface: utun99
+  #   status_command: ifconfig utun99 2>/dev/null | grep -q 'inet ' && echo "tunnel up" || echo "tunnel down"
+
+  # Docker Desktop: the archetypal label-less entry. There is no launchd job
+  # to print, so the commands are the only way to act on it. restart is
+  # omitted on purpose - with both stop and start present, macswitcher
+  # performs a restart as the two in order.
+  #
+  # running_command is what gives a label-less entry a state at all: exit 0
+  # means running. `pgrep` rather than `docker info`, because this runs on
+  # every refresh (every 5 seconds) and talking to the engine over its socket
+  # takes seconds when the engine is down - exactly when you are looking.
+  #
+  # The process name is NOT the name `open -a` takes: that opens Docker.app,
+  # whose process is "Docker Desktop". `pgrep -x Docker` matches nothing and
+  # reports a running engine as stopped - verify a probe against `pgrep -l`
+  # rather than guessing it from the application name.
+  #
+  # running_command also decides whether a stop or a start actually worked:
+  # if the command exits non-zero, macswitcher asks the probe before calling
+  # it a failure. `osascript ... to quit` routinely exits non-zero because the
+  # application dies before it can reply, and reporting that as a failed stop
+  # - for an app that is demonstrably gone - is the worst of both answers.
+  #
+  # status_command then answers the question that follows: how many containers.
+  docker:
+    start: [open, -a, Docker]
+    stop: [osascript, -e, 'tell application "Docker" to quit']
+    running_command: pgrep -x 'Docker Desktop' >/dev/null
+    status_command: >-
+      docker ps --format '{{.Names}}' 2>/dev/null | awk 'END {print NR " container(s) running"}'
+      || echo "engine not reachable"
+
+  # A RunAtLoad=false agent, for reference. launchd keeps the job registered
+  # and idle, so bootstrap would only load it and never run anything - which
+  # looks like success and leaves the server down. `control: process` switches
+  # the verbs to kickstart/kill, which act on the process instead of on the
+  # job definition.
+  #
+  # status_command asks the program rather than launchd for the same reason:
+  # `launchctl print` succeeds for a loaded-but-idle job, so it would report a
+  # server that is not listening as up. The `|| echo` fallback is there
+  # because "stopped" is an ordinary state and must not surface as a bare
+  # "status_command failed".
+  # ollama:
+  #   label: com.example.ollama
+  #   control: process
+  #   status_command: /opt/homebrew/bin/ollama ps 2>/dev/null || echo "stopped"

@@ -1,0 +1,139 @@
+name: CI
+
+# These jobs together run exactly what `make pipeline` runs locally, so a
+# green `make pipeline` means a green CI (and vice versa). Keep the two in
+# sync when changing either.
+#
+# macswitcher shells out to macOS-only binaries at runtime, but the Go code
+# itself has no cgo or build tags, so it cross-compiles and unit-tests fine on
+# Linux runners.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# Every `uses:` is pinned to a commit SHA with the human-readable tag in a
+# trailing comment. A tag is a mutable pointer: whoever can move
+# `actions/checkout@v7` can run code in this workflow, and the release job
+# next door holds a token with write access to the Homebrew tap. Dependabot
+# understands this form and bumps both the SHA and the comment.
+
+env:
+  # Must be built with a Go at least as new as go.mod's directive: golangci-lint
+  # typechecks against toolchain export data and an older build cannot read it.
+  # Keep in sync with the Makefile.
+  GOLANGCI_VERSION: v2.16.0
+
+jobs:
+  build-and-test:
+    name: Build & test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go build
+        run: go build -o macswitcher ./cmd/macswitcher
+
+      - name: go test
+        run: go test ./... -race -cover
+
+      - name: docs are up to date with the command tree
+        run: make docs-check
+
+  lint:
+    name: Static analysis (golangci-lint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+
+      # Also covers the formatting check: the `formatters` block in
+      # .golangci.yml (gofumpt + goimports) is reported by `run` as well.
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        with:
+          version: ${{ env.GOLANGCI_VERSION }}
+
+      - name: gofumpt/goimports check
+        run: golangci-lint fmt --diff ./...
+
+  security:
+    name: Security check (gosec)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+
+      - uses: securego/gosec@3e309094c05c469c5b2b2c6c07a8514f24a639f0 # v2.31.0
+        with:
+          args: ./...
+
+  dependencies:
+    name: Dependency check (govulncheck + go mod tidy/verify)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+
+      - name: go mod verify
+        run: go mod verify
+
+      - name: go mod tidy (must be a no-op)
+        run: |
+          cp go.mod go.mod.orig
+          cp go.sum go.sum.orig
+          go mod tidy
+          diff -u go.mod.orig go.mod
+          diff -u go.sum.orig go.sum
+
+      - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1
+        with:
+          go-version-file: go.mod
+
+  release-config:
+    name: Release config (goreleaser check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+
+      # Catches a broken .goreleaser.yaml here rather than at release time,
+      # when a tag has already been pushed.
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
+        with:
+          version: "~> v2"
+          args: check
+
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # gitleaks scans history, not just the tip commit
+
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

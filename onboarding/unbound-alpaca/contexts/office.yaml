@@ -1,0 +1,41 @@
+# "office" context: traffic goes through the corporate forward proxy, and
+# unbound's default upstreams (in its forwarders_file) point at the
+# corporate resolvers on every switch into this context.
+#
+# Replace every CHANGE-ME below with your employer's actual values, then run:
+#   macswitcher proxy password-set
+# to store the proxy password in Keychain (never put it in this file).
+mac_network_location: Automatic
+proxy_mode: forward
+upstreams:
+  - CHANGE-ME-10.0.0.1
+  - CHANGE-ME-10.0.0.2
+forwarder_proxy:
+  proxy_server: CHANGE-ME-proxy.example.com
+  port: 8080
+  username: CHANGE-ME-your-username
+  password_keychain_service: macswitcher-office-proxy
+  # password_keychain_account defaults to `username` above if omitted.
+  #
+  # REQUIRED in forward mode, and `macswitcher config validate` fails without
+  # it. alpaca has no "always use this upstream" flag - a PAC file is its only
+  # way of learning one - so a forward context with no pac_file (and no
+  # {{upstream_proxy}} in alpaca.command) starts alpaca with nothing but its
+  # listen address. It then connects DIRECTLY while macOS, the shell, Docker
+  # and launchd all point at it and PROXY_STATE reads "on": corporate traffic
+  # leaves the machine outside the proxy, and nothing reports a problem.
+  #
+  # Your employer publishes this URL; it is the same one a browser's
+  # "automatic proxy configuration" field would take. Prefer https - over
+  # plain http the PAC can be tampered with in flight, which is what decides
+  # where your traffic goes, so keep auth_allowlist strict if you must use it.
+  pac_file: https://CHANGE-ME-wpad.example.com/proxy.pac
+  auth_allowlist:
+    - CHANGE-ME-proxy.example.com
+# If this context starts a VPN, add its gateway hostname here too - see
+# preflight_hosts in the main README. A minimal setup with no VPN can
+# leave this out. Its resolution never depends on the upstreams above -
+# see the permanent forward-zone for it in unbound.conf.
+# preflight_hosts:
+#   - CHANGE-ME-vpn.corp.example.com
+apps: {}
